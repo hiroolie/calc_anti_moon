@@ -2,6 +2,7 @@ import streamlit as st
 import ephem
 import calendar
 import folium
+import matplotlib
 import pandas as pd
 import datetime as dt
 from datetime import timedelta
@@ -24,8 +25,13 @@ EXTINCTION = 0.25
 # 月のすぐ近くは特に明るく、撮影では避けるため。
 MOON_SEPARATION = 60
 
-# 太陽の高さがこの値[度]より上の時間は、薄明か昼なので明るさを出さない(-18度=天文薄明)
-TWILIGHT_ALT = -18.0
+# 天文薄明: 太陽の高さ[度]がこの範囲の時間。これより高い時間は明るさを出さない
+TWILIGHT_BOTTOM = -18.0
+TWILIGHT_TOP = -12.0
+
+# 夜空の色の範囲[等級/平方秒角]。場所が違っても比べられるように固定する。
+SKY_WHITE = 17.0
+SKY_BLACK = 22.0
 
 # 月と地球の平均距離[天文単位]
 MOON_MEAN_DISTANCE = 384400 / 149597870.7
@@ -40,8 +46,8 @@ ELEVATION = 500
 DAYS_BEFORE = 14
 DAYS_AFTER = 21
 
-# 表の列: その日の12:30から翌日の11:30まで1時間ごと
-HOURS = list(range(12, 24)) + list(range(0, 12))
+# 表の列: その日の12:00から翌日の11:30まで30分ごと
+TIMES = [(hour, minute) for hour in [*range(12, 24), *range(0, 12)] for minute in (0, 30)]
 
 ### Definition of functions
 def get_month_range(year, month):
@@ -80,8 +86,16 @@ def moonlight(altitude, phase, distance):
   return (scatter * moon * 10 ** (-0.4 * EXTINCTION * airmass(moon_zenith))
           * (1 - 10 ** (-0.4 * EXTINCTION * airmass(view_zenith))))
 
+def twilight(sun_altitude):
+  # 薄明による天頂の空の明るさ[ナノランベルト]
+  # Patat et al. (2006) A&A 455, 385 のV等級の式(パラナル天文台の実測)から、夜空の分(21.6等級)を引いたもの
+  x = min(-sun_altitude - 5, 13)
+  return max(0, mag_to_nl(11.84 + 1.518 * x - 0.057 * x ** 2) - mag_to_nl(21.6))
+
 def mkdataframes(fdate, ldate, lat, lon, tz, dark_sky):
-  # 明るさ・輝面率・高さの3つの表をまとめて作る。時刻は観測場所の現地時間(tz)。
+  # 明るさ・薄明・輝面率・高さの表をまとめて作る。時刻は観測場所の現地時間(tz)。
+  # 明るさは30分ごとで、一日も夜にならない時刻の列は省く。輝面率と高さは1時間ごと。
+  # twilight_maskは天文薄明のところがTrueの表。
   # dark_skyは月がない夜の空の明るさ[等級/平方秒角]。
   moon = ephem.Moon()
   sun = ephem.Sun()
@@ -92,35 +106,48 @@ def mkdataframes(fdate, ldate, lat, lon, tz, dark_sky):
   vp.elevation = ELEVATION
 
   dates = list(date_range(fdate, ldate))
-  brightness, phase, alt = [], [], []
+  brightness, twilight_mask, phase, alt = [], [], [], []
   for date in dates:
-    b_row, p_row, a_row = [], [], []
-    for hour in HOURS:
+    b_row, t_row, p_row, a_row = [], [], [], []
+    for hour, minute in TIMES:
       day = date if hour >= 12 else date + timedelta(days=1)
-      local = dt.datetime(day.year, day.month, day.day, hour, 30, tzinfo=tz)
+      local = dt.datetime(day.year, day.month, day.day, hour, minute, tzinfo=tz)
       vp.date = local.astimezone(dt.timezone.utc).replace(tzinfo=None)
       moon.compute(vp)
       sun.compute(vp)
       altitude = deg(moon.alt)
-      if deg(sun.alt) > TWILIGHT_ALT:
+      sun_altitude = deg(sun.alt)
+      t_row.append(TWILIGHT_BOTTOM < sun_altitude <= TWILIGHT_TOP)
+      if sun_altitude > TWILIGHT_TOP:
         b_row.append(None)
       else:
-        b_row.append(nl_to_mag(dark_nl + moonlight(altitude, moon.moon_phase, moon.earth_distance)))
+        b_row.append(nl_to_mag(dark_nl + twilight(sun_altitude) + moonlight(altitude, moon.moon_phase, moon.earth_distance)))
       p_row.append(round(moon.moon_phase, 6))
       a_row.append(round(altitude, 6))
     brightness.append(b_row)
+    twilight_mask.append(t_row)
     phase.append(p_row)
     alt.append(a_row)
 
   index = pd.Index(dates, name='Date')
-  columns = [f'{hour}:30' for hour in HOURS]
-  return tuple(pd.DataFrame(rows, index=index, columns=columns, dtype=float) for rows in (brightness, phase, alt))
+  columns = [f'{hour}:{minute:02}' for hour, minute in TIMES]
+  df_brightness, df_twilight, df_phase, df_alt = (
+    pd.DataFrame(rows, index=index, columns=columns) for rows in (brightness, twilight_mask, phase, alt))
+  df_brightness = df_brightness.astype(float).dropna(axis=1, how='all')
+  hourly = [c for c in columns if c.endswith(':30')]
+  return df_brightness, df_twilight[df_brightness.columns], df_phase[hourly], df_alt[hourly]
 
 def table_height(df):
   # 縦スクロールなしで全部の行が見える高さ
   return 35 * (len(df) + 1) + 2
 
-def show_table(df, today, **gradient):
+def twilight_style(value):
+  # 天文薄明のマス: 夜空と同じ明るさの範囲で、黒の代わりに青で塗る
+  x = min(1, max(0, (value - SKY_WHITE) / (SKY_BLACK - SKY_WHITE)))
+  color = matplotlib.colors.to_hex(matplotlib.colormaps['Blues'](x))
+  return f'background-color: {color}; color: {"white" if x > 0.55 else "black"}'
+
+def show_table(df, today, twilight_mask=None, **gradient):
   # 日付を左端に固定した列にして、今日の行に色を付ける
   dates = [f'▶ {d} 今日' if d == today else str(d) for d in df.index]
   table = df.reset_index(drop=True)
@@ -133,6 +160,9 @@ def show_table(df, today, **gradient):
     .format('{:.2f}', subset=hours)
     .map(lambda v: 'background-color: #ffd54f; color: black' if '今日' in v else '', subset=['Date'])
   )
+  if twilight_mask is not None:
+    mask = twilight_mask.reset_index(drop=True)
+    style = style.apply(lambda col: [twilight_style(v) if m else '' for v, m in zip(col, mask[col.name])], subset=hours)
   st.dataframe(style, height=table_height(df), hide_index=True, placeholder='', column_config={'Date': st.column_config.TextColumn(pinned=True, width=145)})
 
 ### Browser geolocation
@@ -212,7 +242,7 @@ st_folium(
 )
 
 ## Dark sky
-dark_sky = st.slider('月がない夜の空の暗さ [等級/平方秒角](目安: 都心 18、郊外 20、暗い山 21.5)', min_value=17.0, max_value=22.0, value=21.5, step=0.1)
+dark_sky = st.slider('月がない夜の空の暗さ [等級/平方秒角] ← 街明かりで明るい / 暗い → (目安: 都心 18、郊外 20、暗い山 21.5)', min_value=17.0, max_value=22.0, value=21.5, step=0.1)
 
 ## Period
 tz_name = get_tz(lon, lat) or 'UTC'
@@ -227,11 +257,13 @@ st.write(f'観測場所: {label} / Lat[緯度]: {lat:.4f} / Lon[経度]: {lon:.4
 st.write(f'期間: {fdate} ～ {ldate} / 時刻: 現地時間({tz_name})')
 
 ## Tables
-df_brightness, df_phase, df_alt = mkdataframes(fdate, ldate, lat, lon, tz, dark_sky)
+df_brightness, df_twilight, df_phase, df_alt = mkdataframes(fdate, ldate, lat, lon, tz, dark_sky)
 
-with st.expander('夜空の暗さの推測値 [等級/平方秒角] @ 大きいほど暗い(1小さいと約2.5倍明るい) / 水色: 薄明・昼', expanded=True):
-  # 色は「月がない夜」を黒、それより4等級明るい空を白にする
-  show_table(df_brightness, today, cmap='Greys', vmin=dark_sky - 4, vmax=dark_sky)
+with st.expander('夜空の暗さの推測値 [等級/平方秒角] @ 大きいほど暗い(1小さいと約2.5倍明るい) / 青: 天文薄明 / 水色: それより明るい薄明・昼', expanded=True):
+  if df_brightness.empty:
+    st.info('この期間は、暗い夜になる時間がありません。')
+  else:
+    show_table(df_brightness, today, df_twilight, cmap='Greys', vmin=SKY_WHITE, vmax=SKY_BLACK)
 
 with st.expander('Moon phase. @月の輝面率 0.00：新月 - 1.00:満月'):
   show_table(df_phase, today, cmap='afmhot')
