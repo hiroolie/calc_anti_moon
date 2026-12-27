@@ -1,13 +1,11 @@
 pyephem
-pytz
 pandas
 numpy
 jinja2
 streamlit==1.55.0
-notebook
-jupyterhub
-pandas
 matplotlib
 streamlit_folium
 altair<5
 standard-imghdr
+tzfpy
+tzdata
