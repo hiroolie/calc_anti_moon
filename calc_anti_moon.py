@@ -53,8 +53,8 @@ DEFAULT_LOCATION = (35.6464, 139.6533)
 
 # 車で行ける範囲(到達圏)。渋滞と休憩を含まない時間[分]ごとの色と、道の選び方ごとの名前
 REACH_FILE = Path(__file__).with_name('reach.geojson')
-REACH_COLORS = {120: '#91bf3c', 180: '#f39c12', 240: '#d73027'}
-REACH_MODES = {'highway': '車の到達圏(高速あり)', 'tollfree': '車の到達圏(下道・参考)'}
+REACH_COLORS = {120: '#2e9e3f', 180: '#f2b200', 240: '#e88a8a'}
+REACH_MODES = {'highway': '高速あり', 'tollfree': '高速なし'}
 
 # 観測場所の標高[m]。月の高さへの影響は0.001度未満なので固定値にしている。
 ELEVATION = 500
@@ -219,13 +219,13 @@ def reach_layers():
   # 道の選び方ごとの到達圏。最初は高速ありだけを表示する
   layers = []
   for mode, name in REACH_MODES.items():
-    layer = folium.FeatureGroup(name=name, show=mode == 'highway')
-    # 広い範囲から順に重ねる。interactive=Falseで、クリックを地図に通す
+    layer = folium.FeatureGroup(name=f'<span style="font-size:11px">{name}</span>', show=mode == 'highway')
+    # 範囲は時間帯ごとに分かれていて重ならない。境目の線は、近いほうの色を上に描く。interactive=Falseで、クリックを地図に通す
     for feature in sorted((f for f in load_reach() if f['properties']['mode'] == mode), key=lambda f: -f['properties']['minutes']):
       color = REACH_COLORS[feature['properties']['minutes']]
       folium.GeoJson(
         feature, interactive=False,
-        style_function=lambda _, color=color: {'color': color, 'weight': 2, 'fillColor': color, 'fillOpacity': 0.12},
+        style_function=lambda _, color=color: {'color': color, 'weight': 1.5, 'fillColor': color, 'fillOpacity': 0.2},
       ).add_to(layer)
     layers.append(layer)
   return layers
@@ -313,7 +313,7 @@ st_folium(
   key=map_key, width=1280, height=500, center=home,
   feature_group_to_add=marker, returned_objects=['last_clicked'], wrap_longitude=True,
 )
-st.caption('車の到達圏(東京西部から): 緑 2時間以内 / オレンジ 3時間以内 / 赤 4時間以内。渋滞・休憩・冬の通行止めは入っていません。左上のチェックで切り替えられます。到達圏: © OpenStreetMap contributors、Valhallaで計算')
+st.caption('車の到達圏(東京西部から): 緑 2時間以内 / 黄 3時間以内 / 薄い赤 4時間以内。渋滞・休憩・冬の通行止めは入っていません。左上のチェックで切り替えられます(高速なしは参考値)。到達圏: © OpenStreetMap contributors、Valhallaで計算')
 
 ## Dark sky
 # 観測場所が変わったら、スライダーを光害マップの値に合わせる
