@@ -7,5 +7,6 @@
 - 月がない夜の空の暗さ(街明かりの影響)は、観測場所に合わせて [Light Pollution Atlas 2025 (David Lorenz)](https://djlorenz.github.io/astronomy/lp/) の推定値が入ります。スライダーでも変えられます。街明かりが強いほど、表全体が白くなります。雲や霞は考えていません。
 - 天文薄明(太陽の高さが-12～-18度)は青で表示します。明るさは Patat et al. (2006) の式で足しています。それより明るい時間は水色です。
 - 今日の行は日付が黄色になります。
+- 地図には、東京西部から車で2・3・4時間以内に行ける範囲(到達圏)を重ねています。渋滞・休憩・冬の通行止めは入っていません。下道は参考値です。データは [OpenStreetMap](https://www.openstreetmap.org/copyright) の道路から [Valhalla](https://github.com/valhalla/valhalla) で計算した `reach.geojson` です。
 
 - 月の輝面率と地平線からの高さは下の方についている別表で表示します。

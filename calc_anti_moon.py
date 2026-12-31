@@ -7,10 +7,12 @@ import numpy as np
 import pandas as pd
 import datetime as dt
 import gzip
+import json
 import urllib.request
 from datetime import timedelta
 from math import acos, cos, exp, log, log10, radians, sin
 from math import degrees as deg
+from pathlib import Path
 from zoneinfo import ZoneInfo
 from streamlit_folium import st_folium
 from tzfpy import get_tz
@@ -48,6 +50,11 @@ MOON_MEAN_DISTANCE = 384400 / 149597870.7
 
 # 位置情報が取れないときの観測場所(東京都世田谷区付近)
 DEFAULT_LOCATION = (35.6464, 139.6533)
+
+# 車で行ける範囲(到達圏)。渋滞と休憩を含まない時間[分]ごとの色と、道の選び方ごとの名前
+REACH_FILE = Path(__file__).with_name('reach.geojson')
+REACH_COLORS = {120: '#91bf3c', 180: '#f39c12', 240: '#d73027'}
+REACH_MODES = {'highway': '車の到達圏(高速あり)', 'tollfree': '車の到達圏(下道・参考)'}
 
 # 観測場所の標高[m]。月の高さへの影響は0.001度未満なので固定値にしている。
 ELEVATION = 500
@@ -203,6 +210,26 @@ def show_table(df, today, twilight_mask=None, **gradient):
     style = style.apply(lambda col: [twilight_style(x) if m else '' for x, m in zip(sky_shade(col), mask[col.name])], subset=hours)
   st.dataframe(style, height=table_height(df), hide_index=True, placeholder='', column_config={'Date': st.column_config.TextColumn(pinned=True, width=145)})
 
+### Reach map
+@st.cache_data
+def load_reach():
+  return json.loads(REACH_FILE.read_text(encoding='utf-8'))['features']
+
+def reach_layers():
+  # 道の選び方ごとの到達圏。最初は高速ありだけを表示する
+  layers = []
+  for mode, name in REACH_MODES.items():
+    layer = folium.FeatureGroup(name=name, show=mode == 'highway')
+    # 広い範囲から順に重ねる。interactive=Falseで、クリックを地図に通す
+    for feature in sorted((f for f in load_reach() if f['properties']['mode'] == mode), key=lambda f: -f['properties']['minutes']):
+      color = REACH_COLORS[feature['properties']['minutes']]
+      folium.GeoJson(
+        feature, interactive=False,
+        style_function=lambda _, color=color: {'color': color, 'weight': 2, 'fillColor': color, 'fillOpacity': 0.12},
+      ).add_to(layer)
+    layers.append(layer)
+  return layers
+
 ### Browser geolocation
 # ブラウザに位置情報を1回だけ問い合わせる部品。返事が来るとアプリが再実行される。
 # 位置情報が使えるのはHTTPSかlocalhostで開いたときだけ。
@@ -275,11 +302,18 @@ else:
 marker = folium.FeatureGroup(name='observer')
 # 画像のピンはst_foliumのfeature_group_to_addだと表示されないので、丸印で描く
 marker.add_child(folium.CircleMarker([lat, lon], radius=9, color='white', weight=3, fill=True, fill_color='#d32f2f', fill_opacity=1, tooltip='観測場所'))
+base_map = folium.Map(location=DEFAULT_LOCATION, zoom_start=8, tiles=None)
+folium.TileLayer('OpenStreetMap', control=False).add_to(base_map)
+for layer in reach_layers():
+  layer.add_to(base_map)
+# 地図の幅は固定なので、狭い画面でも切れない左上に置く
+folium.LayerControl(position='topleft', collapsed=False).add_to(base_map)
 st_folium(
-  folium.Map(location=DEFAULT_LOCATION, zoom_start=8),
+  base_map,
   key=map_key, width=1280, height=500, center=home,
   feature_group_to_add=marker, returned_objects=['last_clicked'], wrap_longitude=True,
 )
+st.caption('車の到達圏(東京西部から): 緑 2時間以内 / オレンジ 3時間以内 / 赤 4時間以内。渋滞・休憩・冬の通行止めは入っていません。左上のチェックで切り替えられます。到達圏: © OpenStreetMap contributors、Valhallaで計算')
 
 ## Dark sky
 # 観測場所が変わったら、スライダーを光害マップの値に合わせる
